@@ -43,9 +43,12 @@ set -uo pipefail
 root="$1"
 found=1
 
-for dir in "$root"/*/; do
-  [ -d "${dir}.git" ] || continue
-  name="$(basename "${dir}")"
+# Repositories, plus the linked worktrees agents commonly leave behind
+# (.worktrees/ and .claude/worktrees/). A worktree has .git as a file.
+for dir in "$root"/*/ "$root"/*/.worktrees/*/ "$root"/*/.claude/worktrees/*/; do
+  [ -e "${dir}.git" ] || continue
+  name="${dir#"${root}"/}"
+  name="${name%/}"
 
   dirty="$(git -C "${dir}" status --porcelain 2>/dev/null)"
   dirty_lines=0
@@ -57,9 +60,10 @@ for dir in "$root"/*/; do
     ahead="$(git -C "${dir}" rev-list --count '@{u}..HEAD' 2>/dev/null || echo 0)"
     ahead_label="unpushed commit(s)"
   else
-    # No upstream branch: every commit exists only on this disk.
-    ahead="$(git -C "${dir}" rev-list --count HEAD 2>/dev/null || echo 0)"
-    ahead_label="commit(s) with no upstream"
+    # No upstream branch: count commits that exist on no remote at all, so a
+    # fresh worktree of a pushed branch is not reported as unpushed work.
+    ahead="$(git -C "${dir}" rev-list --count HEAD --not --remotes 2>/dev/null || echo 0)"
+    ahead_label="commit(s) on no remote"
   fi
 
   if [ "${dirty_lines}" -gt 0 ] || [ "${ahead:-0}" -gt 0 ]; then
