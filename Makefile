@@ -97,7 +97,7 @@ DEV_HOME = /home/$(DEV_USER)
 # Tailscale Hostname
 TAILSCALE_HOSTNAME ?= $(INSTANCE_NAME)
 
-.PHONY: help init-secrets sync-secrets push-memories pull-memories sync-memories up do-up down stop start status ssh web logs clean bake-image list-images clean-images resize resize-low resize-med resize-high update update-startup upgrade-wideboi push-secrets ensure-data-disk delete-data-disk migrate-to-data-disk snapshot list-snapshots restore-snapshot clean-snapshots
+.PHONY: help init-secrets sync-secrets push-memories pull-memories sync-memories up do-up down stop start status ssh web code cursor check-clean logs clean bake-image list-images clean-images resize resize-low resize-med resize-high update update-startup upgrade-wideboi push-secrets ensure-data-disk delete-data-disk migrate-to-data-disk snapshot list-snapshots restore-snapshot clean-snapshots
 
 help:
 	@echo "wideboi-sandbox management commands:"
@@ -112,6 +112,9 @@ help:
 	@echo "  make up            - Create and bootstrap the ephemeral VM"
 	@echo "  make ssh           - SSH into the VM via Tailscale (or fallback to gcloud)"
 	@echo "  make web           - Open Wideboi's web UI over Tailscale in your browser"
+	@echo "  make code          - Open the devbox workspace in VS Code Remote SSH (REPO=name for one repo)"
+	@echo "  make cursor        - Same as 'make code', using Cursor"
+	@echo "  make check-clean   - List devbox repos holding uncommitted or unpushed work"
 	@echo "  make upgrade-wideboi - Hot-upgrade running Wideboi server to latest rolling build"
 	@echo "  make update-startup  - Push local startup.sh to instance metadata (applies next boot)"
 	@echo "  make update          - Apply all pending updates (startup script, secrets, memories, Wideboi)"
@@ -123,7 +126,7 @@ help:
 	@echo "  make resize-low    - Resize VM to $(MACHINE_TYPE_LOW) (low tier)"
 	@echo "  make resize-med    - Resize VM to $(MACHINE_TYPE_MED) (med tier)"
 	@echo "  make resize-high   - Resize VM to $(MACHINE_TYPE_HIGH) (high tier)"
-	@echo "  make down          - Destroy the VM (stops all compute & disk billing)"
+	@echo "  make down          - Destroy the VM (warns about unpushed work; FORCE=1 skips the prompt)"
 	@echo "  make migrate-to-data-disk - Hot-attach persistent disk & non-destructively copy /home"
 	@echo "  make delete-data-disk - Delete persistent data disk ($(DATA_DISK_NAME)) in $(ZONE)"
 	@echo "  make snapshot      - Create point-in-time disk snapshot (DISK=auto|boot|data|all, NAME=...)"
@@ -503,6 +506,38 @@ web:
 	URL="http://$$TARGET:8080/$$TOKEN_FRAGMENT"; \
 	echo "==> Opening Wideboi web UI at $$URL ..."; \
 	open "$$URL" 2>/dev/null || xdg-open "$$URL" 2>/dev/null || echo "Open $$URL in your browser."
+# 5b. Open the workspace in a local IDE over Remote SSH
+# $(1) is the product name for messages; $(2) is the CLI binary to run.
+define open_ide
+	@TS_IP="$(call get-ts-ip)"; \
+	TARGET="$${TS_IP:-$(TAILSCALE_HOSTNAME)}"; \
+	REPO_NAME="$(strip $(REPO))"; \
+	DIR="$(DEV_HOME)/devel$${REPO_NAME:+/$$REPO_NAME}"; \
+	if [ -n "$$REPO_NAME" ] && ! ssh -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 $(DEV_USER)@$$TARGET "test -d $$DIR" 2>/dev/null; then \
+		echo "❌ [ERROR] $$DIR does not exist on $$TARGET."; \
+		exit 1; \
+	fi; \
+	if ! command -v $(2) >/dev/null 2>&1; then \
+		echo "❌ [ERROR] $(2) not found locally. Install $(1) with its Remote - SSH extension, or use 'make ssh'."; \
+		exit 1; \
+	fi; \
+	echo "==> Opening $$DIR on $$TARGET in $(1)..."; \
+	$(2) --remote "ssh-remote+$(DEV_USER)@$$TARGET" "$$DIR"
+endef
+
+code:
+	$(call open_ide,VS Code,code)
+
+cursor:
+	$(call open_ide,Cursor,cursor)
+
+# 5c. Report devbox repositories that still hold local work
+check-clean:
+	@chmod +x scripts/check-unpushed.sh
+	@TS_IP="$(call get-ts-ip)"; \
+	TARGET="$${TS_IP:-$(TAILSCALE_HOSTNAME)}"; \
+	scripts/check-unpushed.sh "$$TARGET" "$(DEV_USER)" "$(DEV_HOME)/devel"
+
 
 # Upgrade wideboi in-place without dropping sessions or processes
 upgrade-wideboi:
@@ -635,7 +670,30 @@ resize: check-project
 	fi
 
 # 11. Delete VM instance (stopping all compute/disk costs)
+# Refuses to discard uncommitted or unpushed work without confirmation.
 down: check-project
+	@if gcloud compute instances describe $(INSTANCE_NAME) --project=$(PROJECT_ID) --zone=$(ZONE) >/dev/null 2>&1; then \
+		chmod +x scripts/check-unpushed.sh; \
+		TS_IP="$(call get-ts-ip)"; \
+		TARGET="$${TS_IP:-$(TAILSCALE_HOSTNAME)}"; \
+		echo "==> Checking $$TARGET for local work before teardown..."; \
+		scripts/check-unpushed.sh "$$TARGET" "$(DEV_USER)" "$(DEV_HOME)/devel"; \
+		status=$$?; \
+		if [ "$$status" -eq 1 ]; then \
+			if [ "$(FORCE)" = "1" ]; then \
+				echo "⚠️  FORCE=1 set; destroying the instance anyway."; \
+			else \
+				printf "⚠️  Local work above will be lost. Destroy the instance anyway? [y/N]: "; \
+				read -r answer; \
+				if [ "$$answer" != "y" ] && [ "$$answer" != "Y" ]; then \
+					echo "Aborted. Nothing was deleted. Push or copy the work, then run 'make down' again."; \
+					exit 1; \
+				fi; \
+			fi; \
+		elif [ "$$status" -eq 2 ]; then \
+			echo "⚠️  Could not verify local work; continuing with teardown."; \
+		fi; \
+	fi
 	@echo "==> Terminating $(INSTANCE_NAME)..."
 	@gcloud compute instances describe $(INSTANCE_NAME) --project=$(PROJECT_ID) --zone=$(ZONE) >/dev/null 2>&1 && \
 		gcloud compute instances delete $(INSTANCE_NAME) \
