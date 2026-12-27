@@ -69,6 +69,14 @@ This creates the service account with required IAM roles and spins up an `e2-sta
   # or open in browser:
   http://wideboi-sandbox:8080
   ```
+- **VS Code / Cursor over Remote SSH**:
+  ```bash
+  make code                 # opens ~/devel on the devbox
+  make code REPO=pilo-evals-judge   # opens one repository
+  make cursor               # same, with Cursor
+  ```
+  Resolves the active Tailscale address, refuses a repository that does not exist on the devbox, and runs `code --remote ssh-remote+<user>@<host> <dir>`. Requires the IDE's "Remote - SSH" extension on your machine; the devbox needs nothing extra.
+
 - **Hot-Upgrade Wideboi**:
   ```bash
   make upgrade-wideboi
@@ -126,6 +134,8 @@ This creates the service account with required IAM roles and spins up an `e2-sta
   make down
   ```
   *(If `PERSISTENT_DATA_DISK=true`, the secondary data disk is safely detached and preserved in your zone, while compute billing pauses at $0.00. If `PERSISTENT_DATA_DISK=false`, all disks are removed for literal $0.00 total cost).*
+
+  Before deleting, `make down` lists every repository under `~/devel` that holds uncommitted changes, untracked files, or commits that are not on its upstream branch, and asks for confirmation. Those files vanish with the boot disk. Run `make check-clean` to see the same report without touching the VM, and use `make down FORCE=1` to skip the prompt. If the VM is unreachable the check cannot run, and teardown proceeds with a warning.
 
 - **Delete Persistent Data Disk**:
   ```bash
