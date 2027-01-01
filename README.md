@@ -111,6 +111,10 @@ Both bootstrap scripts detect the host architecture, so the devbox also runs on 
   make stop
   make start
   ```
+  Before the VM stops, `make stop` pulls Claude Code memories and journal entries from the VM back to your Mac when it is reachable over Tailscale, reusing `scripts/sync-claude.sh pull`. If the VM is missing or unreachable, a note is logged and the stop continues; `NO_SYNC=1` skips the pull:
+  ```bash
+  make stop NO_SYNC=1
+  ```
 
 - **Resize VM (In-place or Pre-launch)**:
   ```bash
@@ -138,7 +142,7 @@ Both bootstrap scripts detect the host architecture, so the devbox also runs on 
   ```
   *(If `PERSISTENT_DATA_DISK=true`, the secondary data disk is safely detached and preserved in your zone, while compute billing pauses at $0.00. If `PERSISTENT_DATA_DISK=false`, all disks are removed for literal $0.00 total cost).*
 
-  Before deleting, `make down` lists every repository under `~/devel` that holds uncommitted changes, untracked files, or commits that are not on its upstream branch, and asks for confirmation. Those files vanish with the boot disk. Run `make check-clean` to see the same report without touching the VM, and use `make down FORCE=1` to skip the prompt. If the VM is unreachable the check cannot run, and teardown proceeds with a warning.
+  Before deleting, `make down` pulls Claude Code memories and journal entries the same way `make stop` does, then lists every repository under `~/devel` that holds uncommitted changes, untracked files, or commits that are not on its upstream branch, and asks for confirmation. Those files vanish with the boot disk. Run `make check-clean` to see the same report without touching the VM, use `make down FORCE=1` to skip the prompt, and use `make down NO_SYNC=1` to skip the memory pull. If the VM is unreachable the check cannot run, and teardown proceeds with a warning.
 
 - **Delete Persistent Data Disk**:
   ```bash

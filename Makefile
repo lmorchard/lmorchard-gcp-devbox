@@ -103,7 +103,7 @@ DEV_HOME = /home/$(DEV_USER)
 # Tailscale Hostname
 TAILSCALE_HOSTNAME ?= $(INSTANCE_NAME)
 
-.PHONY: help init-secrets sync-secrets push-memories pull-memories sync-memories up do-up down stop start status ssh web code cursor check-clean check-arch logs clean bake-image list-images clean-images resize resize-low resize-med resize-high update update-startup upgrade-wideboi push-secrets ensure-data-disk delete-data-disk migrate-to-data-disk snapshot list-snapshots restore-snapshot clean-snapshots
+.PHONY: help init-secrets sync-secrets push-memories pull-memories pull-memories-if-reachable sync-memories up do-up down stop start status ssh web code cursor check-clean check-arch logs clean bake-image list-images clean-images resize resize-low resize-med resize-high update update-startup upgrade-wideboi push-secrets ensure-data-disk delete-data-disk migrate-to-data-disk snapshot list-snapshots restore-snapshot clean-snapshots
 
 help:
 	@echo "wideboi-sandbox management commands:"
@@ -127,13 +127,13 @@ help:
 	@echo "  make update          - Apply all pending updates (startup script, secrets, memories, Wideboi)"
 	@echo "  make status        - Check VM and startup progress"
 	@echo "  make logs          - Tail the startup script log"
-	@echo "  make stop          - Stop VM (compute billing paused, disk remains if kept)"
+	@echo "  make stop          - Stop VM (pulls Claude memories first; NO_SYNC=1 skips)"
 	@echo "  make start         - Start stopped VM"
 	@echo "  make resize        - Resize VM: make resize TYPE=<machine-type>"
 	@echo "  make resize-low    - Resize VM to $(MACHINE_TYPE_LOW) (low tier)"
 	@echo "  make resize-med    - Resize VM to $(MACHINE_TYPE_MED) (med tier)"
 	@echo "  make resize-high   - Resize VM to $(MACHINE_TYPE_HIGH) (high tier)"
-	@echo "  make down          - Destroy the VM (warns about unpushed work; FORCE=1 skips the prompt)"
+	@echo "  make down          - Destroy the VM (pulls Claude memories first; warns about unpushed work; FORCE=1 skips the prompt, NO_SYNC=1 skips the pull)"
 	@echo "  make migrate-to-data-disk - Hot-attach persistent disk & non-destructively copy /home"
 	@echo "  make delete-data-disk - Delete persistent data disk ($(DATA_DISK_NAME)) in $(ZONE)"
 	@echo "  make snapshot      - Create point-in-time disk snapshot (DISK=auto|boot|data|all, NAME=...)"
@@ -190,6 +190,29 @@ pull-memories: check-project
 	scripts/sync-claude.sh pull "$$TARGET" "$(DEV_USER)"
 
 sync-memories: push-memories
+
+# Pull Claude memories before teardown when the VM is reachable. Never fails the
+# teardown: an unreachable VM is reported and skipped. NO_SYNC=1 skips the pull.
+pull-memories-if-reachable: check-project
+	@if [ "$(NO_SYNC)" = "1" ]; then \
+		echo "==> NO_SYNC=1 set; skipping the Claude memory pull."; \
+	elif ! gcloud compute instances describe $(INSTANCE_NAME) --project=$(PROJECT_ID) --zone=$(ZONE) >/dev/null 2>&1; then \
+		echo "==> No $(INSTANCE_NAME) instance to pull from; skipping the Claude memory pull."; \
+	else \
+		TS_IP="$(call get-ts-ip)"; \
+		TARGET="$${TS_IP:-$(TAILSCALE_HOSTNAME)}"; \
+		if tailscale ping --until-direct=false -c 1 "$$TARGET" >/dev/null 2>&1; then \
+			echo "==> Pulling Claude memories from $$TARGET before teardown..."; \
+			chmod +x scripts/sync-claude.sh; \
+			if scripts/sync-claude.sh pull "$$TARGET" "$(DEV_USER)"; then \
+				echo "==> Claude memories pulled."; \
+			else \
+				echo "⚠️  Claude memory pull failed; continuing with teardown."; \
+			fi; \
+		else \
+			echo "==> VM is not reachable over Tailscale; skipping the Claude memory pull."; \
+		fi; \
+	fi
 
 # 2. Network & Subnet Setup (dedicated VPC with internet gateway access)
 ensure-network: check-project
@@ -621,7 +644,7 @@ status: check-project
 		--format="table(name,status,machineType.basename(),zone.basename())"
 
 # 8. Temporary stop (compute stops, billing paused)
-stop: check-project
+stop: check-project pull-memories-if-reachable
 	gcloud compute instances stop $(INSTANCE_NAME) --project=$(PROJECT_ID) --zone=$(ZONE) --quiet
 
 # 9. Resume stopped instance
@@ -711,7 +734,7 @@ resize: check-project
 
 # 11. Delete VM instance (stopping all compute/disk costs)
 # Refuses to discard uncommitted or unpushed work without confirmation.
-down: check-project
+down: check-project pull-memories-if-reachable
 	@if gcloud compute instances describe $(INSTANCE_NAME) --project=$(PROJECT_ID) --zone=$(ZONE) >/dev/null 2>&1; then \
 		chmod +x scripts/check-unpushed.sh; \
 		TS_IP="$(call get-ts-ip)"; \
