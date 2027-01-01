@@ -41,24 +41,30 @@ else
 endif
 
 # Custom Image Configuration & Auto-Detection
+# IMAGE_ARCH selects the stock Ubuntu image architecture. ARM64 instances
+# (Tau T2A, ~30% cheaper per core) need ubuntu-2404-lts-arm64 and an arm64
+# machine type, e.g. MACHINE_TYPE=t2a-standard-8. The boot image and the
+# machine type must agree or the instance will not boot.
+IMAGE_ARCH ?= amd64
+STOCK_IMAGE_FAMILY := ubuntu-2404-lts-$(IMAGE_ARCH)
 CUSTOM_IMAGE_FAMILY ?= devbox-base
 CUSTOM_IMAGE_EXISTS := $(shell gcloud compute images describe-from-family $(CUSTOM_IMAGE_FAMILY) --project=$(PROJECT_ID) --format="value(name)" 2>/dev/null)
 
 ifeq ($(USE_CUSTOM_IMAGE),false)
-  IMAGE_FAMILY = ubuntu-2404-lts-amd64
+  IMAGE_FAMILY = $(STOCK_IMAGE_FAMILY)
   IMAGE_PROJECT = ubuntu-os-cloud
 else ifneq ($(CUSTOM_IMAGE_EXISTS),)
   # Automatically select devbox-base if it exists, unless user explicitly set a non-stock family
-  ifeq ($(filter-out ubuntu-2404-lts-amd64,$(IMAGE_FAMILY)),)
+  ifeq ($(filter-out $(STOCK_IMAGE_FAMILY),$(IMAGE_FAMILY)),)
     IMAGE_FAMILY = $(CUSTOM_IMAGE_FAMILY)
     IMAGE_PROJECT = $(PROJECT_ID)
   endif
 else
-  IMAGE_FAMILY ?= ubuntu-2404-lts-amd64
+  IMAGE_FAMILY ?= $(STOCK_IMAGE_FAMILY)
   IMAGE_PROJECT ?= ubuntu-os-cloud
 endif
 
-IMAGE_FAMILY ?= ubuntu-2404-lts-amd64
+IMAGE_FAMILY ?= $(STOCK_IMAGE_FAMILY)
 IMAGE_PROJECT ?= ubuntu-os-cloud
 
 SOURCE_SNAPSHOT ?=
@@ -72,7 +78,7 @@ endif
 
 # Builder VM settings for baking custom images
 BUILDER_INSTANCE_NAME ?= devbox-builder
-BUILDER_BASE_FAMILY ?= ubuntu-2404-lts-amd64
+BUILDER_BASE_FAMILY ?= $(STOCK_IMAGE_FAMILY)
 BUILDER_BASE_PROJECT ?= ubuntu-os-cloud
 
 # Network Configuration (defaults to dedicated 'devbox-net' VPC)
@@ -97,7 +103,7 @@ DEV_HOME = /home/$(DEV_USER)
 # Tailscale Hostname
 TAILSCALE_HOSTNAME ?= $(INSTANCE_NAME)
 
-.PHONY: help init-secrets sync-secrets push-memories pull-memories sync-memories up do-up down stop start status ssh web code cursor check-clean logs clean bake-image list-images clean-images resize resize-low resize-med resize-high update update-startup upgrade-wideboi push-secrets ensure-data-disk delete-data-disk migrate-to-data-disk snapshot list-snapshots restore-snapshot clean-snapshots
+.PHONY: help init-secrets sync-secrets push-memories pull-memories sync-memories up do-up down stop start status ssh web code cursor check-clean check-arch logs clean bake-image list-images clean-images resize resize-low resize-med resize-high update update-startup upgrade-wideboi push-secrets ensure-data-disk delete-data-disk migrate-to-data-disk snapshot list-snapshots restore-snapshot clean-snapshots
 
 help:
 	@echo "wideboi-sandbox management commands:"
@@ -115,6 +121,7 @@ help:
 	@echo "  make code          - Open the devbox workspace in VS Code Remote SSH (REPO=name for one repo)"
 	@echo "  make cursor        - Same as 'make code', using Cursor"
 	@echo "  make check-clean   - List devbox repos holding uncommitted or unpushed work"
+	@echo "  make check-arch    - Verify the arch mapping the bootstrap scripts use (IMAGE_ARCH=$(IMAGE_ARCH))"
 	@echo "  make upgrade-wideboi - Hot-upgrade running Wideboi server to latest rolling build"
 	@echo "  make update-startup  - Push local startup.sh to instance metadata (applies next boot)"
 	@echo "  make update          - Apply all pending updates (startup script, secrets, memories, Wideboi)"
@@ -531,6 +538,33 @@ code:
 cursor:
 	$(call open_ide,Cursor,cursor)
 
+# Verify the architecture mapping that startup.sh and scripts/bake.sh apply to
+# their download URLs. Runs each script's detection block directly, so a bad
+# mapping fails here instead of on a booting instance.
+check-arch:
+	@set -e; \
+	for script in startup.sh scripts/bake.sh; do \
+	  echo "==> $$script"; \
+	  for pair in "x86_64:amd64:x64:amd64" "amd64:amd64:x64:amd64" "aarch64:arm64:arm64:arm64" "arm64:arm64:arm64:arm64"; do \
+	    want_raw=$${pair%%:*}; rest=$${pair#*:}; \
+	    want_go=$${rest%%:*}; rest=$${rest#*:}; \
+	    want_node=$${rest%%:*}; want_gen=$${rest#*:}; \
+	    want="raw=$$want_raw GO_ARCH=$$want_go NODE_ARCH=$$want_node GENERIC_ARCH=$$want_gen"; \
+	    got=$$(DEVBOX_ARCH=$$want_raw DEVBOX_PRINT_ARCH=1 bash "$$script"); \
+	    if [ "$$got" = "$$want" ]; then \
+	      echo "  ok   $$want_raw -> go=$$want_go node=$$want_node generic=$$want_gen"; \
+	    else \
+	      echo "  FAIL $$want_raw: want [$$want] got [$$got]" >&2; exit 1; \
+	    fi; \
+	  done; \
+	  if DEVBOX_ARCH=riscv64 DEVBOX_PRINT_ARCH=1 bash "$$script" >/dev/null 2>&1; then \
+	    echo "  FAIL riscv64 was accepted" >&2; exit 1; \
+	  else \
+	    echo "  ok   riscv64 rejected"; \
+	  fi; \
+	done; \
+	echo "==> Architecture mapping OK"
+
 # 5c. Report devbox repositories that still hold local work
 check-clean:
 	@chmod +x scripts/check-unpushed.sh
@@ -547,7 +581,13 @@ upgrade-wideboi:
 	ssh -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null $(DEV_USER)@$$TARGET \
 		"bash -c 'set -e; \
 		TMP_DIR=\$$(mktemp -d); \
-		curl -fsSL https://github.com/lmorchard/wideboi/releases/download/rolling/wideboi_rolling_linux_amd64.tar.gz -o \$$TMP_DIR/wideboi.tar.gz; \
+		case \$$(uname -m) in \
+		  x86_64|amd64) WB_ARCH=amd64 ;; \
+		  aarch64|arm64) WB_ARCH=arm64 ;; \
+		  *) WB_ARCH=unsupported ;; \
+		esac; \
+		if [ \$$WB_ARCH = unsupported ]; then echo Unsupported architecture \$$(uname -m) >&2; exit 1; fi; \
+		curl -fsSL https://github.com/lmorchard/wideboi/releases/download/rolling/wideboi_rolling_linux_\$$WB_ARCH.tar.gz -o \$$TMP_DIR/wideboi.tar.gz; \
 		tar -C \$$TMP_DIR -xzf \$$TMP_DIR/wideboi.tar.gz; \
 		sudo install -m 0755 \$$TMP_DIR/wideboi /usr/local/bin/wideboi; \
 		wideboi upgrade-server /usr/local/bin/wideboi || systemctl --user restart wideboi.service; \
