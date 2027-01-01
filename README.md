@@ -15,7 +15,8 @@ Accessed securely via **Tailscale** (no public IP, no firewall ports opened). Di
 - **Docker CE**: Configured and enabled on boot, with the non-root developer user added to the `docker` group.
 - **Google Cloud & Evaluation Toolchain**: Pre-installed `gcloud` CLI, `kubectl`, `gke-gcloud-auth-plugin`, `kind`, Terraform 1.15.2, Argo CLI 4.1.4, `yq`, Node.js 22.16.0, Python dev tooling (`uv`, pytest), and Playwright Chromium for browser testing.
 - **Workspace Auto-Setup**: Automatically runs `script/setup`, `setup.sh`, or `make setup` in cloned workspace repos.
-- **Rolling Wideboi**: Automatically pulls the latest Linux amd64 rolling release binary directly from GitHub.
+- **Rolling Wideboi**: Automatically pulls the latest Linux rolling release binary directly from GitHub, matched to the instance architecture.
+- **x86_64 or ARM64**: Both bootstrap scripts detect `uname -m` and pick the matching build of Go, Node.js, Wideboi, Terraform, Argo, `kind`, and `yq`. Set `IMAGE_ARCH=arm64` (with an ARM machine type such as `t2a-standard-8`) to run on Tau T2A instances, which are roughly 30% cheaper per core. Run `make check-arch` to verify the mapping.
 
 ## Prerequisites
 
@@ -54,6 +55,8 @@ Accessed securely via **Tailscale** (no public IP, no firewall ports opened). Di
 make up
 ```
 This creates the service account with required IAM roles and spins up an `e2-standard-4` Ubuntu 24.04 instance.
+
+Both bootstrap scripts detect the host architecture, so the devbox also runs on ARM64. Set `IMAGE_ARCH=arm64` and an ARM machine type (`t2a-standard-4` / `t2a-standard-8` / `t2a-standard-16`); the boot image and the machine type must agree or the instance will not boot. The default remains `IMAGE_ARCH=amd64`.
 
 ### 3. Connect
 

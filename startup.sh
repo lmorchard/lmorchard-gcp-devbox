@@ -7,6 +7,38 @@
 #
 set -euo pipefail
 
+# --- Architecture detection -------------------------------------------------
+# Both this script and scripts/bake.sh are delivered as a GCE startup-script
+# metadata blob, so neither can source a shared library: keep the two copies
+# of this block identical.
+# DEVBOX_ARCH overrides uname, for baking an image for a different host arch.
+ARCH_OVERRIDE="${DEVBOX_ARCH:-}"
+ARCH="${ARCH_OVERRIDE:-$(uname -m)}"
+case "${ARCH}" in
+  x86_64|amd64)
+    GO_ARCH="amd64"
+    NODE_ARCH="x64"
+    GENERIC_ARCH="amd64"
+    ;;
+  aarch64|arm64)
+    GO_ARCH="arm64"
+    NODE_ARCH="arm64"
+    GENERIC_ARCH="arm64"
+    ;;
+  *)
+    echo "Unsupported architecture: ${ARCH}" >&2
+    exit 1
+    ;;
+esac
+
+# 'make check-arch' sets this to print the resolved triplets and exit, so the
+# mapping is verifiable without booting a VM.
+if [[ "${DEVBOX_PRINT_ARCH:-}" == "1" ]]; then
+  printf 'raw=%s GO_ARCH=%s NODE_ARCH=%s GENERIC_ARCH=%s\n' \
+    "${ARCH}" "${GO_ARCH}" "${NODE_ARCH}" "${GENERIC_ARCH}"
+  exit 0
+fi
+
 DEV_USER=$(curl -s -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/attributes/dev-user" 2>/dev/null || echo "lmorchard")
 DEV_USER="${DEV_USER:-lmorchard}"
 DEV_HOME="/home/${DEV_USER}"
@@ -300,7 +332,7 @@ if [[ "${NODE_CURRENT_VERSION}" != "${NODE_TARGET_VERSION}" ]] || ! command -v g
   echo "==> [5/9] Installing Node.js ${NODE_TARGET_VERSION} and Go..."
   # Pin Node.js to 22.16.0 (required by local Argo proofs & CI)
   if [[ "${NODE_CURRENT_VERSION}" != "${NODE_TARGET_VERSION}" ]]; then
-    curl -fsSL "https://nodejs.org/dist/v${NODE_TARGET_VERSION}/node-v${NODE_TARGET_VERSION}-linux-x64.tar.xz" -o /tmp/node.tar.xz
+    curl -fsSL "https://nodejs.org/dist/v${NODE_TARGET_VERSION}/node-v${NODE_TARGET_VERSION}-linux-${NODE_ARCH}.tar.xz" -o /tmp/node.tar.xz
     tar -C /usr/local --strip-components=1 -xJf /tmp/node.tar.xz
     rm -f /tmp/node.tar.xz
   fi
@@ -308,7 +340,7 @@ if [[ "${NODE_CURRENT_VERSION}" != "${NODE_TARGET_VERSION}" ]] || ! command -v g
   # Go (latest stable via snap or tarball)
   if ! command -v go >/dev/null 2>&1; then
     GO_VERSION="1.23.1"
-    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tar.gz
+    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz" -o /tmp/go.tar.gz
     tar -C /usr/local -xzf /tmp/go.tar.gz
     rm /tmp/go.tar.gz
     ln -sf /usr/local/go/bin/go /usr/local/bin/go
@@ -353,7 +385,7 @@ fi
 if [[ ! -x /usr/local/bin/wideboi ]]; then
   set_stage "installing-wideboi"
   echo "==> [7/9] Downloading and installing Wideboi rolling release..."
-  WIDEBOI_RELEASE_URL="https://github.com/lmorchard/wideboi/releases/download/rolling/wideboi_rolling_linux_amd64.tar.gz"
+  WIDEBOI_RELEASE_URL="https://github.com/lmorchard/wideboi/releases/download/rolling/wideboi_rolling_linux_${GENERIC_ARCH}.tar.gz"
   mkdir -p /tmp/wideboi-install
   curl -fsSL "${WIDEBOI_RELEASE_URL}" -o /tmp/wideboi-install/wideboi.tar.gz
   tar -C /tmp/wideboi-install -xzf /tmp/wideboi-install/wideboi.tar.gz
@@ -368,7 +400,7 @@ if ! command -v terraform >/dev/null 2>&1; then
   set_stage "installing-terraform"
   echo "==> Installing Terraform 1.15.2..."
   TERRAFORM_VERSION="1.15.2"
-  curl -fsSL "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" -o /tmp/terraform.zip
+  curl -fsSL "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_${GENERIC_ARCH}.zip" -o /tmp/terraform.zip
   unzip -q -o /tmp/terraform.zip -d /usr/local/bin
   rm -f /tmp/terraform.zip
   chmod 0755 /usr/local/bin/terraform
@@ -378,7 +410,7 @@ if ! command -v argo >/dev/null 2>&1; then
   set_stage "installing-argo-cli"
   echo "==> Installing Argo CLI 4.1.4..."
   ARGO_VERSION="v4.1.4"
-  curl -fsSL "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_VERSION}/argo-linux-amd64.gz" -o /tmp/argo.gz
+  curl -fsSL "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_VERSION}/argo-linux-${GENERIC_ARCH}.gz" -o /tmp/argo.gz
   gunzip -f /tmp/argo.gz
   install -m 0755 /tmp/argo /usr/local/bin/argo
   rm -f /tmp/argo
@@ -386,7 +418,7 @@ fi
 
 if ! command -v yq >/dev/null 2>&1; then
   echo "==> Installing yq..."
-  curl -fsSL "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64" -o /usr/local/bin/yq
+  curl -fsSL "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${GENERIC_ARCH}" -o /usr/local/bin/yq
   chmod 0755 /usr/local/bin/yq
 fi
 
@@ -394,7 +426,7 @@ if ! command -v kind >/dev/null 2>&1; then
   set_stage "installing-kind"
   echo "==> Installing kind..."
   KIND_VERSION="v0.33.0"
-  curl -fsSL "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64" -o /tmp/kind
+  curl -fsSL "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-${GENERIC_ARCH}" -o /tmp/kind
   install -m 0755 /tmp/kind /usr/local/bin/kind
   rm -f /tmp/kind
 fi
